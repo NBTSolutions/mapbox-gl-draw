@@ -48,7 +48,9 @@ module.exports = function(modeObject) {
           if (modeObject[modeHandler]) {
             selector = () => true;
           }
-          this.on(key, selector, _throttle(wrapper(modeHandler), 40));
+          // A trailing drag must never run after mouseup and overwrite the drop.
+          const handler = wrapper(modeHandler);
+          this.on(key, selector, ctx.options.previewSnapGeometry && key === "drag" ? handler : _throttle(handler, 40));
         });
       },
       stop() {

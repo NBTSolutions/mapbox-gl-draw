@@ -242,7 +242,7 @@ CoincidentSelect.onMouseMove = function (state) {
 
 CoincidentSelect.onMouseOut = function (state) {
   // As soon as you mouse leaves the canvas, update the feature
-  if (state.dragMoving) return this.fireUpdate(state.coincidentData);
+  if (state.dragMoving) return this.onMouseUp(state, state.lastDrag);
 
   // Skip render
   return true;
@@ -395,9 +395,9 @@ CoincidentSelect.whileBoxSelect = function (state, e) {
 CoincidentSelect.dragMove = function (state, e) {
   // Dragging when drag move is enabled
   state.dragMoving = true;
+  state.lastDrag = e;
   e.originalEvent.stopPropagation();
   let lngLat = e.lngLat;
-  // TODO more efficient
   if (
     this.getSelected().length === 1 &&
     this.getSelected()[0].type === "Point"
@@ -415,10 +415,10 @@ CoincidentSelect.dragMove = function (state, e) {
   state.dragMoveLocation = lngLat;
 };
 
-CoincidentSelect.onMouseUp = function (state, e) {
+CoincidentSelect.onTouchEnd = CoincidentSelect.onMouseUp = function (state, e) {
   // End any extended interactions
   if (state.dragMoving) {
-    this.fireUpdate(state.coincidentData);
+    this._ctx.snapping.drop(e, this.getSelected(), () => this.fireUpdate(state.coincidentData));
   } else if (state.boxSelecting) {
     const bbox = [
       state.boxSelectStartLocation,

@@ -51,6 +51,7 @@ class Snapping {
     this.snappedFeature = null;
     this.snappedGeometry = null;
     this.snapLayerFilter = ctx.options.snapLayerFilter;
+    this.previewSnapGeometry = ctx.options.previewSnapGeometry;
     this.fetchSnapGeometry = ctx.options.fetchSnapGeometry;
     this.fetchSnapGeometries = ctx.options.fetchSnapGeometries;
     this.getEphemeralSnapCandidates = ctx.options.getEphemeralSnapCandidates;
@@ -77,7 +78,11 @@ class Snapping {
     this.cursorIsSnapped = this.cursorIsSnapped.bind(this);
     this.disableSnapping = this.disableSnapping.bind(this);
     this.enableSnapping = this.enableSnapping.bind(this);
-    this.resetSnappingGeomCache = this.resetSnappingGeomCache.bind(this);
+    this.resetSnappingGeomCache = () => {
+      this._mouseoutHandler();
+      this.placement = null;
+      ctx.options.resetSnappingGeomCache.call(this);
+    };
     this.fetchMapExtentGeometry = this.fetchMapExtentGeometry.bind(this);
     this.fetchSourceGeometry = this.fetchSourceGeometry.bind(this);
     this.fetchSourceGeometries = this.fetchSourceGeometries.bind(this);
@@ -98,7 +103,10 @@ class Snapping {
     this.map.on("draw.update", () => {
       this.clearSnapCoord();
     });
-    this.map.on("draw.modechange", () => {
+    this.map.on("draw.modechange", ({ mode }) => {
+      // Creating a point immediately enters selection so it is draggable during the lookup.
+      if (mode !== SIMPLE_SELECT || !this.placement?.point) this.placement = null;
+      if (this.target) this._mouseoutHandler();
       this.clearSnapCoord();
     });
     this.map.on("draw.refreshsnapping", () => {
@@ -328,6 +336,8 @@ class Snapping {
 
   disableSnapping() {
     this.snappingEnabled = false;
+    this.placement = null;
+    this._mouseoutHandler();
     this.map.off("mousemove", this._throttledMouseMoveHandler);
     this.map.off("mouseout", this._mouseoutHandler);
 
@@ -347,13 +357,13 @@ class Snapping {
     // especially if the line is very long. Therefore, when the vertex is "complete", we go to the
     // database to get a point that is truly on the snapped-to feature
     this.map.on("mousedown", (e) => {
-      if (!this.snappedGeometry || !this._drawEndsOnMouseDown()) return;
+      if (this._usesTiles() || !this.snappedGeometry || !this._drawEndsOnMouseDown()) return;
 
       this._handleSnapEnd(e);
     });
 
     this.map.on("mouseup", (e) => {
-      if (!this.snappedGeometry || !this._drawEndsOnMouseUp()) return;
+      if (this._usesTiles() || !this.snappedGeometry || !this._drawEndsOnMouseUp()) return;
 
       this._handleSnapEnd(e);
     });
@@ -373,44 +383,56 @@ class Snapping {
     });
   }
 
-  async _setSnappedFeature(e) {
-    const {
-      point: { x, y },
-    } = e;
+  async _setSnappedFeature({ point }) {
+    const { x, y } = point;
+    const preview = this._usesTiles();
+    const hit = this._shouldQueryMapboxPoints() && this._getClosestMapboxPoint(x, y);
+    const lines = hit ? [] : this._lineCandidates(x, y);
+    const feature = hit || lines[0] ||
+      (this.getEphemeralSnapCandidates && this.getEphemeralSnapCandidates(x, y));
+    if (!feature) return this._mouseoutHandler();
 
-    let snapToFeature;
-
-    // Line draws and draw_point query point tiles first so vertices snap to existing points.
-    // simple_select / coincident_select do the same when dragging a single Point feature.
-    if (this._shouldQueryMapboxPoints()) {
-      snapToFeature = this._getClosestMapboxPoint(x, y);
-    }
-
-    if (!snapToFeature) {
-      snapToFeature = await this._getClosestLineStringOrPolygon(x, y);
-    }
-
-    if (!snapToFeature && typeof this.getEphemeralSnapCandidates === "function") {
-      snapToFeature = await this.getEphemeralSnapCandidates(x, y);
-    }
-
-    if (!snapToFeature) {
-      this._mouseoutHandler();
+    // Overlapping cables must be ranked again as the pointer moves along them.
+    const id = lines.length <= 1 && feature.properties?.vetro_id;
+    if (preview && id && this.target?.id === id) {
+      this.target.cursor = point;
       return;
     }
 
-    if (this.snappedFeature) {
-      this._setSnapHoverState(this.snappedFeature, false);
+    this._mouseoutHandler();
+    const target = { id, cursor: point };
+    this.target = target;
+    if (preview && feature.geometry) {
+      this.snappedFeature = feature;
+      this.snappedGeometry = this.previewSnapGeometry(feature);
+      this._setSnapHoverState(feature, true);
     }
 
-    // snappedGeometry: geometry of snapped-to feature retrieved from database
-    // snappedFeature: mapbox feature of snapped to feature - has metadata but simplified geometry
-    this.snappedGeometry = await this.fetchSnapGeometry(snapToFeature);
+    // A click can keep this lookup even after the pointer leaves the feature.
+    target.ready = this._loadTarget(feature, lines, point, preview).catch(error => {
+      console.error(error);
+      return null;
+    });
+    const result = await target.ready;
+    if (this.target !== target) return;
+    if (!result) {
+      this.clearSnapCoord();
+      return this._mouseoutHandler();
+    }
+    if (this.snappedFeature !== result.feature) {
+      if (this.snappedFeature) this._setSnapHoverState(this.snappedFeature, false);
+      this._setSnapHoverState(result.feature, true);
+    }
+    this.snappedFeature = result.feature;
+    this.snappedGeometry = result.geometry;
+    if (preview) this._showSnap(target.cursor);
+  }
 
-    if (!this.snappedGeometry) return;
-
-    this.snappedFeature = snapToFeature;
-    this._setSnapHoverState(this.snappedFeature, true);
+  async _loadTarget(candidate, lines, { x, y }, requireExact) {
+    const feature = lines.length > 1 ? await this._rankLines(x, y, lines) : await candidate;
+    if (!feature) return null;
+    const geometry = await this.fetchSnapGeometry(feature, { requireExact });
+    return geometry && { feature, geometry };
   }
 
   async _handlePointSnapEnd() {
@@ -557,10 +579,12 @@ class Snapping {
       layers: pointIds,
     });
 
-    return availablePoints[0];
+    if (!availablePoints.length || !this._usesTiles()) return availablePoints[0];
+    const selected = this.store.ctx.api.getSelected().features[0];
+    return availablePoints.find(f => !selected || String(f.properties.vetro_id) !== String(selected.id));
   }
 
-  async _getClosestLineStringOrPolygon(x, y) {
+  _lineCandidates(x, y) {
     const polyOrLineIds = this.snapLayers.filter((id) =>
       id.match(/(polygon|linestring)$/)
     );
@@ -586,8 +610,10 @@ class Snapping {
       layers: polyOrLineIds,
     });
 
-    if (availableFeatures.length === 0) return null;
-    if (availableFeatures.length === 1) return availableFeatures[0];
+    return availableFeatures;
+  }
+
+  async _rankLines(x, y, availableFeatures) {
 
     // find a feature that has a vertex near the snap point
     const circle = this._circleFromMousePoint(x, y);
@@ -674,7 +700,14 @@ class Snapping {
     return MOUSE_DOWN_MODES.includes(this.store.ctx.api.getMode());
   }
 
+  _usesTiles() {
+    if (!this.previewSnapGeometry || !this.snappingEnabled) return false;
+    const mode = this.store.ctx.api.getMode();
+    return [DRAW_POINT, DRAW_LINE_STRING, DRAW_POLYGON, SIMPLE_SELECT, COINCIDENT_SELECT].includes(mode);
+  }
+
   async _mouseMoveHandler(e) {
+    if (this._usesTiles()) return;
     const mode = this.store.ctx.api.getMode();
     if ([FREEHAND, MARQUEE, STATIC].includes(mode)) return;
     if (
@@ -692,10 +725,14 @@ class Snapping {
     await this._setSnappedFeature(e);
   }
 
-  _getVertexOrClosestPoint(snapGeom, mousePoint) {
-    const { x, y } = mousePoint;
-    const circle = this._circleFromMousePoint(x, y);
-    const hoverPoint = turfPoint(this.map.unproject([x, y]).toArray());
+  _snapLocation({ x, y }) {
+    return {
+      circle: this._circleFromMousePoint(x, y),
+      hoverPoint: turfPoint(this.map.unproject([x, y]).toArray()),
+    };
+  }
+
+  _getVertexOrClosestPoint(snapGeom, { circle, hoverPoint }) {
 
     const vertex = findVertexInCircleMulti(snapGeom, circle, hoverPoint);
     if (vertex) return turfPoint(vertex);
@@ -716,58 +753,90 @@ class Snapping {
     return closestPoint;
   }
 
-  _getSnapPoint(mousePoint) {
-    const coordinates = getCoords(this.snappedGeometry);
-    const geomType = getType(this.snappedGeometry);
-
-    if (geomType === "Point") return turfPoint(coordinates);
-
-    const lineStringCoordinates = coordinates;
-
-    // polygons are converted to lines for snapping, so this will
-    // always be a line or multiline if it's not a point
-    let lineString;
-    if (geomType === "MultiLineString") {
-      lineString = turfMultiLineString(lineStringCoordinates);
-    } else {
-      lineString = turfLineString(lineStringCoordinates);
-    }
-
-    return this._getVertexOrClosestPoint(lineString, mousePoint);
+  _getSnapPoint(geometry, location) {
+    const coordinates = getCoords(geometry);
+    if (getType(geometry) === "Point") return turfPoint(coordinates);
+    const line = getType(geometry) === "MultiLineString"
+      ? turfMultiLineString(coordinates)
+      : turfLineString(coordinates);
+    return this._getVertexOrClosestPoint(line, location);
   }
 
-  // uses features established by mousemove handler
-  // might not need feature filter
-  snapCoord({ point: mousePoint, lngLat }, featureFilter) {
-    const snappedFeatureFiltered =
-      featureFilter && featureFilter(this.snappedFeature);
-
-    const shouldSnap =
-      this.snappedGeometry && this.snappingEnabled && !snappedFeatureFiltered;
-
-    if (shouldSnap) {
-      const snapPoint = this._getSnapPoint(mousePoint);
-
-      const fc = turfFeatureCollection([snapPoint]);
-
-      this.map.getSource("_snap_vertex").setData(fc);
-
-      this.map.fire("draw.snapped", { snapped: true });
-
-      const [lng, lat] = getCoord(snapPoint);
-
-      return {
-        lng,
-        lat,
-        snapped: true,
-        snappedFeature: this.snappedFeature,
-      };
-    } else {
-      this.clearSnapCoord();
-      this.map.fire("draw.snapped", { snapped: false });
-
-      return lngLat;
+  // A drop owns its geographic location even when the map moves during the request.
+  async _resolve(target, location) {
+    const result = await target.ready;
+    if (!result) return null;
+    try {
+      const { geometry, feature } = result;
+      const point = this._getSnapPoint(geometry, location);
+      const id = feature.properties.vetro_id;
+      if (geometry.type === "Point" || id == null) return getCoord(point);
+      return getCoord(await this.getClosestPoint(id, ...getCoord(point)));
+    } catch (error) {
+      console.error(error);
+      return null;
     }
+  }
+
+  drop(event, selected, publish) {
+    if (!this._usesTiles() || selected.length !== 1 || selected[0].type !== "Point") return publish();
+    return this.place(event, publish, selected[0]);
+  }
+
+  place(event, publish, point) {
+    if (!point && this.placement && !this.placement.point) return;
+    // A drag can supersede the original click before its create event has fired.
+    if (point && this.placement?.point === point) publish = this.placement.publish;
+    this.placement = null;
+    const position = this.snapCoord(event);
+    if (point) point.updateCoordinate(position.lng, position.lat);
+    if (!this._usesTiles() || !this.target) return publish(position);
+
+    const target = this.target;
+    const location = this._snapLocation(event.point);
+    this._mouseoutHandler();
+    this.clearSnapCoord();
+    // Draw replaces the coordinate array on every drag. An old lookup must
+    // never move a point the user has already moved again or deleted.
+    const original = point?.coordinates;
+    const placement = { point, publish };
+    this.placement = placement;
+    const completion = this._resolve(target, location).then(coords => {
+      if (this.placement !== placement) return false;
+      this.placement = null;
+      if (point && (this.store.get(point.id) !== point || point.coordinates !== original)) return false;
+      if (point && this.store.getSelected()[0] !== point) return false;
+      if (!coords) {
+        this.map.fire("draw.snaperror", {});
+        return false;
+      }
+      if (point) point.incomingCoords(coords);
+      publish({ lng: coords[0], lat: coords[1] });
+      this.store.render();
+      return true;
+    });
+    this.map.fire("draw.snappending", { completion, draft: point && point.toGeoJSON() });
+    return completion;
+  }
+
+  snapCoord({ point, lngLat }, featureFilter) {
+    if (this._usesTiles()) this._setSnappedFeature({ point });
+    if (this.snappingEnabled && this.snappedGeometry && !(featureFilter && featureFilter(this.snappedFeature))) {
+      return this._showSnap(point);
+    }
+    this.clearSnapCoord();
+    this.map.fire("draw.snapped", { snapped: false });
+    return lngLat;
+  }
+
+  _showSnap(point) {
+    const snap = this.snappedGeometry.type === "Point"
+      ? turfPoint(this.snappedGeometry.coordinates)
+      : this._getSnapPoint(this.snappedGeometry, this._snapLocation(point));
+    this.map.getSource("_snap_vertex").setData(turfFeatureCollection([snap]));
+    this.map.fire("draw.snapped", { snapped: true });
+    const [lng, lat] = getCoord(snap);
+    return { lng, lat, snapped: true, snappedFeature: this.snappedFeature };
   }
 
   /** INTERNAL METHODS */
@@ -796,6 +865,7 @@ class Snapping {
   }
 
   _mouseoutHandler() {
+    this.target = null;
     if (this.snappedFeature) {
       this._setSnapHoverState(this.snappedFeature, false);
       this.snappedGeometry = null;

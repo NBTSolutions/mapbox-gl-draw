@@ -5,7 +5,6 @@ const isEventAtCoordinates = require("../lib/is_event_at_coordinates");
 const createVertex = require("../lib/create_vertex");
 const isSelectable = require("../lib/is_selectable");
 const isPolygonSelfIntersecting = require("../lib/is_polygon_self_intersecting");
-const createPolygonFromPartialRing = require("../lib/create_polygon_from_partial_ring");
 const cursors = Constants.cursors;
 
 const DrawPolygon = {};
@@ -65,7 +64,10 @@ DrawPolygon.clickAnywhere = function (state, e) {
     });
   }
 
-  const lngLat = this._ctx.snapping.snapCoord(e);
+  return this._ctx.snapping.place(e, position => this.placeVertex(state, position));
+};
+
+DrawPolygon.placeVertex = function (state, lngLat) {
   const ring = state.polygon.coordinates[0].slice();
   ring[ring.length - 1] = [lngLat.lng, lngLat.lat];
 
