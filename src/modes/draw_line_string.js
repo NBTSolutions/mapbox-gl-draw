@@ -17,7 +17,7 @@ DrawLineString.onSetup = function (opts) {
     this._ctx.snapping.setSnapToSelected(false);
   }
 
-  this._ctx.setGetCursorTypeLogic(({ snapped, overFeatures }) => {
+  this._ctx.setGetCursorTypeLogic(({ snapped }) => {
     if (snapped) {
       return cursors.ADD;
     } else {
@@ -122,7 +122,10 @@ DrawLineString.clickAnywhere = function (state, e) {
     });
   }
   // this.updateUIClasses({ mouse: Constants.cursors.ADD });
-  const lngLat = this._ctx.snapping.snapCoord(e);
+  return this._ctx.snapping.place(e, position => this.placeVertex(state, position));
+};
+
+DrawLineString.placeVertex = function (state, lngLat) {
   state.line.updateCoordinate(
     state.currentVertexPosition,
     lngLat.lng,
@@ -229,14 +232,14 @@ DrawLineString.toDisplayFeatures = function (state, geojson, display) {
     createVertex(
       state.line.id,
       geojson.geometry.coordinates[
-      state.direction === "forward"
-        ? geojson.geometry.coordinates.length - 2
-        : 1
+        state.direction === "forward"
+          ? geojson.geometry.coordinates.length - 2
+          : 1
       ],
       `${
-      state.direction === "forward"
-        ? geojson.geometry.coordinates.length - 2
-        : 1
+        state.direction === "forward"
+          ? geojson.geometry.coordinates.length - 2
+          : 1
       }`,
       false
     )

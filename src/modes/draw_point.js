@@ -1,4 +1,3 @@
-const CommonSelectors = require("../lib/common_selectors");
 const isSelectable = require("../lib/is_selectable");
 const Constants = require("../constants");
 const cursors = Constants.cursors;
@@ -10,7 +9,7 @@ DrawPoint.onSetup = function(opts = {}) {
     this._ctx.snapping.setSnapToSelected(false);
   }
 
-  this._ctx.setGetCursorTypeLogic(({ snapped, overFeatures }) => {
+  this._ctx.setGetCursorTypeLogic(({ snapped }) => {
     if (snapped) {
       return cursors.ADD;
     } else {
@@ -54,12 +53,9 @@ DrawPoint.stopDrawingAndRemove = function(state) {
 
 DrawPoint.onTap = DrawPoint.onClick = function(state, e) {
   this.updateUIClasses({ mouse: Constants.cursors.MOVE });
-  const lngLat = this._ctx.snapping.snapCoord(e);
-
-  state.point.updateCoordinate("", lngLat.lng, lngLat.lat);
-  this.map.fire(Constants.events.CREATE, {
-    features: [state.point.toGeoJSON()]
-  });
+  this._ctx.snapping.place(e, () => {
+    this.map.fire(Constants.events.CREATE, { features: [state.point.toGeoJSON()] });
+  }, state.point);
 
   if (state.redraw) {
     // delete previously drawn point if it exists
@@ -87,7 +83,7 @@ DrawPoint.onStop = function(state) {
 
 DrawPoint.onMouseMove = function (state, e) {
   this._ctx.snapping.snapCoord(e);
-}
+};
 
 DrawPoint.toDisplayFeatures = function(state, geojson, display) {
   // Never render the point we're drawing

@@ -134,7 +134,7 @@ SimpleSelect.onMouseMove = function (state) {
 
 SimpleSelect.onMouseOut = function (state) {
   // As soon as you mouse leaves the canvas, update the feature
-  if (state.dragMoving) return this.fireUpdate();
+  if (state.dragMoving) return this.onMouseUp(state, state.lastDrag);
 
   // Skip render
   return true;
@@ -189,7 +189,7 @@ SimpleSelect.clickOnFeature = function (state, e) {
   const feature = this.getFeature(featureId);
   // This prevents a polygon drawn in freehand or marquee mode from being resized/moved.
   // always have to check for the selectable property existence cause it could be added from the api
-  if (feature.properties && feature.properties.hasOwnProperty('selectable') && !feature.properties.selectable) {
+  if (feature.properties && Object.prototype.hasOwnProperty.call(feature.properties, 'selectable') && !feature.properties.selectable) {
     return;
   }
 
@@ -294,9 +294,9 @@ SimpleSelect.whileBoxSelect = function (state, e) {
 SimpleSelect.dragMove = function (state, e) {
   // Dragging when drag move is enabled
   state.dragMoving = true;
+  state.lastDrag = e;
   e.originalEvent.stopPropagation();
   let lngLat = e.lngLat;
-  // TODO more efficient
   if (
     this.getSelected().length === 1 &&
     this.getSelected()[0].type === "Point"
@@ -314,10 +314,10 @@ SimpleSelect.dragMove = function (state, e) {
   state.dragMoveLocation = lngLat;
 };
 
-SimpleSelect.onMouseUp = function (state, e) {
+SimpleSelect.onTouchEnd = SimpleSelect.onMouseUp = function (state, e) {
   // End any extended interactions
   if (state.dragMoving) {
-    this.fireUpdate();
+    this._ctx.snapping.drop(e, this.getSelected(), () => this.fireUpdate());
   } else if (state.boxSelecting) {
     const bbox = [
       state.boxSelectStartLocation,
